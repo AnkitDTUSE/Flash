@@ -23,12 +23,12 @@ flowchart LR
         SenderStart["Sender Ready"] --> ChooseFile["Choose File"]
         ChooseFile --> Meta["Generate Metadata<br/>(Filename, Size, Total Chunks, SHA-256 Hash)"]
         Meta --> SendMeta["Send Metadata to All Receivers"]
-        SendMeta --> Compress["Compress File<br/>(Before Encryption)"]
-        Compress --> Chunk["Split into Indexed Chunks"]
-        Chunk --> Encrypt["Encrypt Each Chunk<br/>(e.g., AES-GCM with Session Key)"]
+        SendMeta --> Chunk["Read & Split into Indexed Chunk"]
+        Chunk --> Compress["Compress Chunk<br/>(e.g., Zstd)"]
+        Compress --> Encrypt["Encrypt Chunk<br/>(e.g., AES-GCM with Session Key)"]
         Encrypt --> SendChunk["Broadcast / Stream Chunk<br/>over Connection"]
         SendChunk --> MoreSend{"More Chunks<br/>to Send?"}
-        MoreSend -->|"Yes"| SendChunk
+        MoreSend -->|"Yes"| Chunk
         MoreSend -->|"No (All Sent)"| WaitAck["Wait for Receiver ACKs"]
     end
 
@@ -41,11 +41,11 @@ flowchart LR
         Decrypt --> ChunkOK{"Chunk Valid?"}
         ChunkOK -->|"No (Corrupted / Missing)"| ReqRetry["Request Chunk Retransmission"]
         ReqRetry --> RecvChunk
-        ChunkOK -->|"Yes"| AllRecv{"All Chunks<br/>Received?"}
+        ChunkOK -->|"Yes"| Decompress["Decompress Chunk"]
+        Decompress --> AllRecv{"All Chunks<br/>Received?"}
         AllRecv -->|"No"| RecvChunk
         AllRecv -->|"Yes"| Stitch["Stitch Chunks in Order"]
-        Stitch --> Decompress["Decompress File"]
-        Decompress --> VerifyHash{"File Hash Matches<br/>Metadata?"}
+        Stitch --> VerifyHash{"File Hash Matches<br/>Metadata?"}
         VerifyHash -->|"No"| TransferFail["Report Transfer Error"]
         VerifyHash -->|"Yes"| SaveFile["Save File to Disk & Send ACK"]
     end
@@ -76,189 +76,13 @@ flowchart LR
     classDef terminal fill:#d5e8d4,stroke:#82b366,stroke-width:2px,color:#000,font-weight:bold
     classDef decision fill:#fff2cc,stroke:#d6b656,stroke-width:2px,color:#000,font-weight:bold
     classDef sender fill:#dae8fc,stroke:#6c8ebf,stroke-width:1.5px,color:#000
-    classDef connection fill:#e1d5e7,stroke:#9673a6,stroke-width:2px,color:#000
+    classDef connection fill:#e1d5e7,stroke:#9673a6,stroke-width:2px,color:#000,font-weight:bold
     classDef receiver fill:#ffe6cc,stroke:#d79b00,stroke-width:1.5px,color:#000
     classDef error fill:#f8cecc,stroke:#b85450,stroke-width:1.5px,color:#000
 
     class Start,EndNode terminal
     class Role,ConnCheck,Retry,MoreSend,ChunkOK,AllRecv,VerifyHash decision
-    class GenID,WaitPeers,SenderStart,ChooseFile,Meta,SendMeta,Compress,Chunk,Encrypt,SendChunk,WaitAck sender
+    class GenID,WaitPeers,SenderStart,ChooseFile,Meta,SendMeta,Chunk,Compress,Encrypt,SendChunk,WaitAck sender
     class CloseConn connection
-    class EnterID,ReqConn,ReceiverWait,RecvMeta,RecvChunk,Decrypt,ReqRetry,Stitch,Decompress,SaveFile receiver
-    class TransferFail error
-flowchart LR
-    %% Column 1 (Left): Setup & Connection
-    subgraph Setup ["Setup & Connection"]
-        direction TB
-        Start(["Start"]) --> Role{"Select Role:<br/>Sender or Receiver?"}
-
-        Role -->|"Run Sender Code"| GenID["Generate Sender ID / Room Code"]
-        GenID --> WaitPeers["Listen & Accept Receivers<br/>(1 Sender to Many Receivers)"]
-
-        Role -->|"Run Receiver Code"| EnterID["Enter Sender ID"]
-        EnterID --> ReqConn["Request Connection to Sender"]
-
-        WaitPeers --> ConnCheck{"Connection &<br/>Key Exchange Successful?"}
-        ReqConn --> ConnCheck
-
-        ConnCheck -->|"No (Invalid ID / Timeout)"| Retry{"Retry?"}
-        Retry -->|"Yes"| EnterID
-    end
-
-    %% Column 2 (Middle): Sender Pipeline
-    subgraph Sender ["Sender Pipeline"]
-        direction TB
-        SenderStart["Sender Ready"] --> ChooseFile["Choose File"]
-        ChooseFile --> Meta["Generate Metadata<br/>(Filename, Size, Total Chunks, SHA-256 Hash)"]
-        Meta --> SendMeta["Send Metadata to All Receivers"]
-        SendMeta --> Compress["Compress File<br/>(Before Encryption)"]
-        Compress --> Chunk["Split into Indexed Chunks"]
-        Chunk --> Encrypt["Encrypt Each Chunk<br/>(e.g., AES-GCM with Session Key)"]
-        Encrypt --> SendChunk["Broadcast / Stream Chunk<br/>over Connection"]
-        SendChunk --> MoreSend{"More Chunks<br/>to Send?"}
-        MoreSend -->|"Yes"| SendChunk
-        MoreSend -->|"No (All Sent)"| WaitAck["Wait for Receiver ACKs"]
-    end
-
-    %% Column 3 (Right): Receiver Pipeline
-    subgraph Receiver ["Receiver Pipeline (Per Connected Receiver)"]
-        direction TB
-        ReceiverWait["Receiver(s) Listening"] --> RecvMeta["Receive & Store Metadata"]
-        RecvMeta --> RecvChunk["Receive Encrypted Chunk"]
-        RecvChunk --> Decrypt["Decrypt & Authenticate Chunk"]
-        Decrypt --> ChunkOK{"Chunk Valid?"}
-        ChunkOK -->|"No (Corrupted / Missing)"| ReqRetry["Request Chunk Retransmission"]
-        ReqRetry --> RecvChunk
-        ChunkOK -->|"Yes"| AllRecv{"All Chunks<br/>Received?"}
-        AllRecv -->|"No"| RecvChunk
-        AllRecv -->|"Yes"| Stitch["Stitch Chunks in Order"]
-        Stitch --> Decompress["Decompress File"]
-        Decompress --> VerifyHash{"File Hash Matches<br/>Metadata?"}
-        VerifyHash -->|"No"| TransferFail["Report Transfer Error"]
-        VerifyHash -->|"Yes"| SaveFile["Save File to Disk & Send ACK"]
-    end
-
-    %% Column 4 (Far Right): Teardown
-    subgraph Teardown ["Teardown"]
-        direction TB
-        CloseConn["Close Connections"] --> EndNode(["End"])
-    end
-
-    %% Left-to-Right Connections Between Columns
-    ConnCheck -->|"Yes (Session Established)"| SenderStart
-    ConnCheck -->|"Yes (Session Established)"| ReceiverWait
-    Retry -->|"No"| EndNode
-
-    %% Network Transfer (Dotted Lines)
-    SendMeta -.-> RecvMeta
-    SendChunk -.-> RecvChunk
-    ReqRetry -.->|"Re-send Chunk"| SendChunk
-    SaveFile -.->|"ACK"| WaitAck
-
-    %% Teardown Connections
-    WaitAck --> CloseConn
-    SaveFile --> CloseConn
-    TransferFail --> CloseConn
-
-    %% Styling
-    classDef terminal fill:#d5e8d4,stroke:#82b366,stroke-width:2px,color:#000,font-weight:bold
-    classDef decision fill:#fff2cc,stroke:#d6b656,stroke-width:2px,color:#000,font-weight:bold
-    classDef sender fill:#dae8fc,stroke:#6c8ebf,stroke-width:1.5px,color:#000
-    classDef connection fill:#e1d5e7,stroke:#9673a6,stroke-width:2px,color:#000
-    classDef receiver fill:#ffe6cc,stroke:#d79b00,stroke-width:1.5px,color:#000
-    classDef error fill:#f8cecc,stroke:#b85450,stroke-width:1.5px,color:#000
-
-    class Start,EndNode terminal
-    class Role,ConnCheck,Retry,MoreSend,ChunkOK,AllRecv,VerifyHash decision
-    class GenID,WaitPeers,SenderStart,ChooseFile,Meta,SendMeta,Compress,Chunk,Encrypt,SendChunk,WaitAck sender
-    class CloseConn connection
-    class EnterID,ReqConn,ReceiverWait,RecvMeta,RecvChunk,Decrypt,ReqRetry,Stitch,Decompress,SaveFile receiver
-    class TransferFail error
-flowchart LR
-    %% Column 1 (Left): Setup & Connection
-    subgraph Setup ["Setup & Connection"]
-        direction TB
-        Start(["Start"]) --> Role{"Select Role:<br/>Sender or Receiver?"}
-
-        Role -->|"Run Sender Code"| GenID["Generate Sender ID / Room Code"]
-        GenID --> WaitPeers["Listen & Accept Receivers<br/>(1 Sender to Many Receivers)"]
-
-        Role -->|"Run Receiver Code"| EnterID["Enter Sender ID"]
-        EnterID --> ReqConn["Request Connection to Sender"]
-
-        WaitPeers --> ConnCheck{"Connection &<br/>Key Exchange Successful?"}
-        ReqConn --> ConnCheck
-
-        ConnCheck -->|"No (Invalid ID / Timeout)"| Retry{"Retry?"}
-        Retry -->|"Yes"| EnterID
-    end
-
-    %% Column 2 (Middle): Sender Pipeline
-    subgraph Sender ["Sender Pipeline"]
-        direction TB
-        SenderStart["Sender Ready"] --> ChooseFile["Choose File"]
-        ChooseFile --> Meta["Generate Metadata<br/>(Filename, Size, Total Chunks, SHA-256 Hash)"]
-        Meta --> SendMeta["Send Metadata to All Receivers"]
-        SendMeta --> Compress["Compress File<br/>(Before Encryption)"]
-        Compress --> Chunk["Split into Indexed Chunks"]
-        Chunk --> Encrypt["Encrypt Each Chunk<br/>(e.g., AES-GCM with Session Key)"]
-        Encrypt --> SendChunk["Broadcast / Stream Chunk<br/>over Connection"]
-        SendChunk --> MoreSend{"More Chunks<br/>to Send?"}
-        MoreSend -->|"Yes"| SendChunk
-        MoreSend -->|"No (All Sent)"| WaitAck["Wait for Receiver ACKs"]
-    end
-
-    %% Column 3 (Right): Receiver Pipeline
-    subgraph Receiver ["Receiver Pipeline (Per Connected Receiver)"]
-        direction TB
-        ReceiverWait["Receiver(s) Listening"] --> RecvMeta["Receive & Store Metadata"]
-        RecvMeta --> RecvChunk["Receive Encrypted Chunk"]
-        RecvChunk --> Decrypt["Decrypt & Authenticate Chunk"]
-        Decrypt --> ChunkOK{"Chunk Valid?"}
-        ChunkOK -->|"No (Corrupted / Missing)"| ReqRetry["Request Chunk Retransmission"]
-        ReqRetry --> RecvChunk
-        ChunkOK -->|"Yes"| AllRecv{"All Chunks<br/>Received?"}
-        AllRecv -->|"No"| RecvChunk
-        AllRecv -->|"Yes"| Stitch["Stitch Chunks in Order"]
-        Stitch --> Decompress["Decompress File"]
-        Decompress --> VerifyHash{"File Hash Matches<br/>Metadata?"}
-        VerifyHash -->|"No"| TransferFail["Report Transfer Error"]
-        VerifyHash -->|"Yes"| SaveFile["Save File to Disk & Send ACK"]
-    end
-
-    %% Column 4 (Far Right): Teardown
-    subgraph Teardown ["Teardown"]
-        direction TB
-        CloseConn["Close Connections"] --> EndNode(["End"])
-    end
-
-    %% Left-to-Right Connections Between Columns
-    ConnCheck -->|"Yes (Session Established)"| SenderStart
-    ConnCheck -->|"Yes (Session Established)"| ReceiverWait
-    Retry -->|"No"| EndNode
-
-    %% Network Transfer (Dotted Lines)
-    SendMeta -.-> RecvMeta
-    SendChunk -.-> RecvChunk
-    ReqRetry -.->|"Re-send Chunk"| SendChunk
-    SaveFile -.->|"ACK"| WaitAck
-
-    %% Teardown Connections
-    WaitAck --> CloseConn
-    SaveFile --> CloseConn
-    TransferFail --> CloseConn
-
-    %% Styling
-    classDef terminal fill:#d5e8d4,stroke:#82b366,stroke-width:2px,color:#000,font-weight:bold
-    classDef decision fill:#fff2cc,stroke:#d6b656,stroke-width:2px,color:#000,font-weight:bold
-    classDef sender fill:#dae8fc,stroke:#6c8ebf,stroke-width:1.5px,color:#000
-    classDef connection fill:#e1d5e7,stroke:#9673a6,stroke-width:2px,color:#000
-    classDef receiver fill:#ffe6cc,stroke:#d79b00,stroke-width:1.5px,color:#000
-    classDef error fill:#f8cecc,stroke:#b85450,stroke-width:1.5px,color:#000
-
-    class Start,EndNode terminal
-    class Role,ConnCheck,Retry,MoreSend,ChunkOK,AllRecv,VerifyHash decision
-    class GenID,WaitPeers,SenderStart,ChooseFile,Meta,SendMeta,Compress,Chunk,Encrypt,SendChunk,WaitAck sender
-    class CloseConn connection
-    class EnterID,ReqConn,ReceiverWait,RecvMeta,RecvChunk,Decrypt,ReqRetry,Stitch,Decompress,SaveFile receiver
+    class EnterID,ReqConn,ReceiverWait,RecvMeta,RecvChunk,Decrypt,ReqRetry,Decompress,Stitch,SaveFile receiver
     class TransferFail error
